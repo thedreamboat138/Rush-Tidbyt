@@ -1,0 +1,214 @@
+name: Rush
+
+on:
+  workflow_dispatch:
+    inputs:
+      album:
+        description: 'auto or album number (4 for 2112, 8 for Moving Pictures)'
+        default: 'auto'
+        type: string
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
+
+permissions: {}
+
+jobs:
+  albums:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Install graphics
+        run: |
+          python3 -m venv env
+          env/bin/pip install Pillow requests
+
+      - name: Send Rush album
+        env:
+          DEVICE: ${{ secrets.TIDBYT_DEVICE_ID }}
+          TOKEN: ${{ secrets.TIDBYT_API_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          YEAR_INDEX: ${{ inputs.album || 'auto' }}
+          FEEDBACK: 'no'
+        run: |
+          env/bin/python <<'PYTHON'
+          import os, io, time, base64, requests
+          from PIL import Image, ImageDraw, ImageOps, ImageFilter
+
+          albums = [
+              ("1974","RUSH","rush-cover"),
+              ("1975","FLY/BY NIGHT","fly-by-night-cover"),
+              ("1975","CARESS/OF STEEL","caress-of-steel-cover"),
+              ("1976","2112","2112-cover1"),
+              ("1977","A/FAREWELL/TO KINGS","farewell-to-kings-cover"),
+              ("1978","HEMI/SPHERES","hemispheres-cover"),
+              ("1980","PERMANENT/WAVES","permanent-wave-cover"),
+              ("1981","MOVING/PICTURES","moving-picture-cover"),
+              ("1982","SIGNALS","signals-cover1"),
+              ("1984","GRACE/UNDER/PRESSURE","grace-under-pressure-cover1"),
+              ("1985","POWER/WINDOWS","power-windows-cover"),
+              ("1987","HOLD/YOUR/FIRE","album_fire_front"),
+              ("1989","PRESTO","presto-cover"),
+              ("1991","ROLL/THE/BONES","roll-the-bones-cover2"),
+              ("1993","COUNTER/PARTS","counterpart-cover1"),
+              ("1996","TEST/FOR ECHO","test-for-echo-cover"),
+              ("2002","VAPOR/TRAILS","album_vapor_front"),
+              ("2007","SNAKES/& ARROWS","snakes-arrows-cover"),
+              ("2012","CLOCKWORK/ANGELS","clockwork-angels-cover")
+          ]
+
+          if os.getenv("FEEDBACK") == "yes":
+              albums.insert(17,("2004","FEEDBACK","feedback-cover"))
+
+          font = dict(zip(
+              "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ",
+              ("75557 26227 71747 71717 55711 "
+               "74717 74757 71111 75757 75717 "
+               "25755 65656 74447 65556 74647 "
+               "74644 74557 55755 72227 11152 "
+               "55655 44447 57755 57775 75557 "
+               "75744 75573 75655 74717 72222 "
+               "55557 55552 55775 55255 55222 "
+               "71247 00000").split()
+          ))
+
+          font["&"] = "25256"
+
+          wide = {
+              "N": [17,25,21,19,17],
+              "M": [17,27,21,17,17],
+              "W": [17,17,21,21,10]
+          }
+
+          def width(s):
+              return sum(
+                  6 if c in wide else
+                  3 if c==" " else 4
+                  for c in s
+              )-1
+
+          choice = os.getenv("YEAR_INDEX","auto")
+
+          if choice == "auto":
+              index = int(time.time()//600) % len(albums)
+          else:
+              index = int(choice)-1
+
+          if not 0 <= index < len(albums):
+              raise SystemExit("Invalid album number")
+
+          year,title,file = albums[index]
+
+          print("Rush:",title.replace("/"," "),year)
+
+          lines = title.split("/")
+          size = min(32,63-max(map(width,lines)))
+
+          url = (
+              "https://www.rush.com/wp-content/uploads/2014/12/"
+              + file + "-600x600.jpg"
+          )
+
+          res = requests.get(url,timeout=30)
+          res.raise_for_status()
+
+          cover = Image.open(
+              io.BytesIO(res.content)
+          ).convert("RGB")
+
+          art = ImageOps.fit(
+              cover,(size,size),
+              method=Image.Resampling.LANCZOS
+          )
+
+          art = art.point(
+              lambda p: round(255*(p/255)**0.78)
+          )
+
+          art = art.filter(
+              ImageFilter.UnsharpMask(
+                  radius=1,percent=120,threshold=3
+              )
+          )
+
+          img = Image.new("RGB",(64,32),"black")
+          img.paste(art,(0,(32-size)//2))
+
+          draw = ImageDraw.Draw(img)
+
+          def text(s,y,color):
+              x = (64+size-width(s)+1)//2
+
+              for c in s:
+                  if c == " ":
+                      x += 3
+                      continue
+
+                  w = 5 if c in wide else 3
+
+                  rows = (
+                      wide[c] if c in wide
+                      else map(int,font[c])
+                  )
+
+                  for j,b in enumerate(rows):
+                      for k in range(w):
+                          if b & (1<<(w-1-k)):
+                              draw.point((x+k,y+j),color)
+
+                  x += w+1
+
+          for j,line in enumerate(lines):
+              text(
+                  line,
+                  12-3*len(lines)+6*j,
+                  "#fff6df"
+              )
+
+          mid = (64+size)//2
+
+          text(year,26,"#ffba42")
+
+          draw.line(
+              (size+2,28,mid-10,28),
+              "#ff2534"
+          )
+
+          draw.line(
+              (mid+10,28,62,28),
+              "#ff2534"
+          )
+
+          output = io.BytesIO()
+          img.save(output,"WEBP",lossless=True)
+
+          device = os.environ["DEVICE"].strip()
+          token = os.environ["TOKEN"].strip()
+
+          if not device or not token:
+              raise SystemExit("Missing Tidbyt secrets")
+
+          payload = {
+              "installationID": "rush",
+              "background": os.getenv("EVENT") == "schedule",
+              "image": base64.b64encode(
+                  output.getvalue()
+              ).decode()
+          }
+
+          response = requests.post(
+              f"https://api.tidbyt.com/v0/devices/{device}/push",
+              headers={
+                  "Authorization":"Bearer "+token
+              },
+              json=payload,
+              timeout=25
+          )
+
+          print("Tidbyt response:",response.status_code)
+
+          if not response.ok:
+              raise SystemExit("Tidbyt update failed")
+
+          print("Rush album sent successfully!")
+          PYTHON
